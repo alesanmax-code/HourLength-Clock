@@ -1,147 +1,170 @@
 package com.sanmax.solarizator
 
-import android.Manifest
-import android.annotation.SuppressLint
-import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import com.google.android.gms.location.LocationServices
-import com.google.android.gms.location.Priority
-import kotlinx.coroutines.delay
+import com.google.gson.annotations.SerializedName
+import kotlinx.coroutines.*
+import okhttp3.OkHttpClient
+import retrofit2.Retrofit
+import retrofit2.converter.gson.GsonConverterFactory
+import retrofit2.http.GET
+import retrofit2.http.Query
 import java.time.*
 import java.util.*
 import kotlin.math.*
+
+// --- МОДЕЛІ ДАНИХ ---
+
+enum class AppTheme { SOLAR, LIGHT, BLACK }
+enum class Language { EN, UK }
+
+data class AppStrings(
+    val appTitle: String, val dayIndex: String, val nightIndex: String,
+    val realDuration: String, val menu: String, val manualLoc: String, val close: String
+)
+
+val stringsEn = AppStrings("HOUR LENGTH", "DAY INDEX", "NIGHT INDEX", "real duration", "Menu", "Search City...", "Close")
+val stringsUk = AppStrings("ТРИВАЛІСТЬ ГОДИНИ", "ІНДЕКС ДНЯ", "ІНДЕКС НОЧІ", "реальна тривалість", "Меню", "Пошук міста...", "Закрити")
+
+data class SolarStats(val hourAngle: Float, val minuteAngle: Float, val secondAngle: Float, val daySpeed: Double, val nightSpeed: Double, val isDay: Boolean)
+data class SolarTimes(val sunrise: LocalDateTime, val sunset: LocalDateTime, val transit: LocalDateTime)
+
+data class CityResult(
+    @SerializedName("display_name") val displayName: String,
+    val lat: String,
+    val lon: String
+)
+
+// --- МЕРЕЖА ---
+
+interface NominatimApi {
+    @GET("search?format=json&limit=5")
+    suspend fun searchCity(@Query("q") query: String): List<CityResult>
+}
+
+val cityApi: NominatimApi = Retrofit.Builder()
+    .baseUrl("https://nominatim.openstreetmap.org/")
+    .client(OkHttpClient.Builder().addInterceptor { chain ->
+        chain.proceed(chain.request().newBuilder().header("User-Agent", "Solarizator/1.0").build())
+    }.build())
+    .addConverterFactory(GsonConverterFactory.create())
+    .build()
+    .create(NominatimApi::class.java)
+
+// --- ГОЛОВНА АКТИВНІСТЬ ---
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
+            var currentLang by remember { mutableStateOf(Language.UK) }
+            var currentTheme by remember { mutableStateOf(AppTheme.SOLAR) }
+            val strings = if (currentLang == Language.EN) stringsEn else stringsUk
+
             MaterialTheme {
-                Surface(color = Color(0xFF0A0A0A)) {
-                    SolarizatorApp()
-                }
+                HourLengthApp(strings, currentTheme,
+                    onLangChange = { currentLang = if (currentLang == Language.EN) Language.UK else Language.EN },
+                    onThemeChange = { currentTheme = it }
+                )
             }
         }
     }
 }
 
 @Composable
-fun SolarizatorApp() {
-    val context = LocalContext.current
-    val fusedLocationClient = remember { LocationServices.getFusedLocationProviderClient(context) }
-
+fun HourLengthApp(s: AppStrings, theme: AppTheme, onLangChange: () -> Unit, onThemeChange: (AppTheme) -> Unit) {
     var lat by remember { mutableStateOf(50.45) }
     var lon by remember { mutableStateOf(30.52) }
-    var isAutoLocation by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<CityResult>>(emptyList()) }
 
-    val locationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        if (permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
-            isAutoLocation = true
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    fun updateGPS() {
-        fusedLocationClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null)
-            .addOnSuccessListener { location ->
-                location?.let {
-                    lat = it.latitude
-                    lon = it.longitude
-                }
-            }
-    }
-
-    LaunchedEffect(isAutoLocation) {
-        if (isAutoLocation) {
-            while (isAutoLocation) {
-                updateGPS()
-                delay(30000)
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.length > 2) {
+            delay(700)
+            searchResults = try {
+                withContext(Dispatchers.IO) { cityApi.searchCity(searchQuery) }
+            } catch (_: Exception) {
+                emptyList()
             }
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        SolarizatorScreen(lat, lon)
+    HourLengthScreen(lat, lon, s, theme, onSettingsClick = { showSettings = true })
 
-        IconButton(
-            onClick = { showSettings = true },
-            modifier = Modifier.align(Alignment.TopEnd).padding(16.dp)
-        ) {
-            Text("⚙️", fontSize = 24.sp)
-        }
-
-        if (showSettings) {
-            AlertDialog(
-                onDismissRequest = { showSettings = false },
-                containerColor = Color(0xFF1A1A1A),
-                title = { Text("Settings", color = Color.White) },
-                text = {
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = isAutoLocation,
-                                onCheckedChange = { checked ->
-                                    if (checked) {
-                                        val hasPermission = ContextCompat.checkSelfPermission(
-                                            context, Manifest.permission.ACCESS_FINE_LOCATION
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (hasPermission) isAutoLocation = true
-                                        else locationPermissionLauncher.launch(
-                                            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-                                        )
-                                    } else isAutoLocation = false
-                                }
-                            )
-                            Text("Auto GPS", color = Color.White)
+    if (showSettings) {
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            containerColor = Color(0xFF1A1A1A),
+            title = { Text(s.menu, color = Color.White) },
+            text = {
+                Column {
+                    TextButton(onClick = onLangChange) { Text("🌐 Language / Мова", color = Color.Cyan) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        AppTheme.entries.forEach { t ->
+                            TextButton(onClick = { onThemeChange(t) }) {
+                                Text(t.name, color = if(theme == t) Color.Yellow else Color.Gray)
+                            }
                         }
-
-                        if (!isAutoLocation) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            OutlinedTextField(
-                                value = lat.toString(),
-                                onValueChange = { lat = it.toDoubleOrNull() ?: lat },
-                                label = { Text("Latitude") }
-                            )
-                            OutlinedTextField(
-                                value = lon.toString(),
-                                onValueChange = { lon = it.toDoubleOrNull() ?: lon },
-                                label = { Text("Longitude") }
+                    }
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = { Text(s.manualLoc) },
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                        textStyle = androidx.compose.ui.text.TextStyle(color = Color.White)
+                    )
+                    LazyColumn(Modifier.heightIn(max = 200.dp)) {
+                        items(searchResults) { city ->
+                            Text(
+                                text = city.displayName,
+                                color = Color.LightGray,
+                                modifier = Modifier
+                                    .padding(8.dp)
+                                    .clickable {
+                                        lat = city.lat.toDoubleOrNull() ?: 50.45
+                                        lon = city.lon.toDoubleOrNull() ?: 30.52
+                                        showSettings = false
+                                    }
                             )
                         }
                     }
-                },
-                confirmButton = {
-                    Button(onClick = { showSettings = false }) { Text("Save") }
                 }
-            )
-        }
+            },
+            confirmButton = { Button(onClick = { showSettings = false }) { Text(s.close) } }
+        )
     }
 }
 
 @Composable
-fun SolarizatorScreen(lat: Double, lon: Double) {
+fun HourLengthScreen(lat: Double, lon: Double, s: AppStrings, theme: AppTheme, onSettingsClick: () -> Unit) {
     var currentTime by remember { mutableStateOf(LocalDateTime.now()) }
+    var showDayDetails by remember { mutableStateOf(false) }
+    var showNightDetails by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -152,152 +175,169 @@ fun SolarizatorScreen(lat: Double, lon: Double) {
 
     val solar = calculateSolarTimes(lat, lon, currentTime.toLocalDate())
     val stats = calculateSolarTimeStats(currentTime, solar)
-    val activeColor = if (stats.isDay) Color(0xFFFFCC00) else Color(0xFF5D76CB)
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(20.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = "SOLARIZATOR",
-            color = Color.White,
-            letterSpacing = 6.sp,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Black,
-            modifier = Modifier.padding(top = 40.dp)
-        )
+    val isLightBackground = theme == AppTheme.LIGHT || (theme == AppTheme.SOLAR && stats.isDay)
+    val contentColor = if (isLightBackground) Color.Black else Color.White
 
-        Box(contentAlignment = Alignment.Center) {
-            SolarClockFace(stats, activeColor)
-            Text(
-                text = if (stats.isDay) "SOLAR DAY" else "DEEP NIGHT",
-                color = activeColor.copy(alpha = 0.5f),
-                fontSize = 10.sp,
-                modifier = Modifier.offset(y = 40.dp)
-            )
-        }
+    val backgroundBrush = when (theme) {
+        AppTheme.BLACK -> Brush.verticalGradient(listOf(Color.Black, Color.Black))
+        AppTheme.LIGHT -> Brush.verticalGradient(listOf(Color(0xFFF5F5F5), Color(0xFFE0E0E0)))
+        AppTheme.SOLAR -> if (stats.isDay) Brush.verticalGradient(listOf(Color(0xFF4FAAFF), Color(0xFFCAE9FF)))
+        else Brush.verticalGradient(listOf(Color(0xFF000428), Color(0xFF004E92)))
+    }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 60.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
+    Box(Modifier.fillMaxSize().background(backgroundBrush)) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            SpeedModule("DAY INDEX", stats.daySpeed, Color(0xFFFFD700), stats.isDay)
-            SpeedModule("NIGHT INDEX", stats.nightSpeed, Color(0xFF4169E1), !stats.isDay)
-        }
+            Column(
+                modifier = Modifier.padding(top = 40.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Виправлено: назва тепер контрастна
+                Text(s.appTitle, color = contentColor, letterSpacing = 6.sp, fontSize = 14.sp)
+                Text("CLOCK", color = contentColor, letterSpacing = 12.sp, fontSize = 28.sp, fontWeight = FontWeight.Black)
+            }
 
-        Text(
-            text = "Lat: ${String.format("%.2f", lat)} Lon: ${String.format("%.2f", lon)}",
-            color = Color.Gray,
-            fontSize = 10.sp,
-            modifier = Modifier.padding(bottom = 10.dp)
-        )
+            SolarClockFace(stats, contentColor)
+
+            Row(Modifier.fillMaxWidth().padding(bottom = 40.dp), Arrangement.SpaceEvenly) {
+                SpeedModule(
+                    label = if (showDayDetails) "" else s.dayIndex,
+                    speed = stats.daySpeed,
+                    activeColor = Color(0xFFFF8C00),
+                    isActive = stats.isDay,
+                    contentColor = contentColor,
+                    isDetail = showDayDetails,
+                    realDurLabel = s.realDuration
+                ) { showDayDetails = !showDayDetails }
+
+                SpeedModule(
+                    label = if (showNightDetails) "" else s.nightIndex,
+                    speed = stats.nightSpeed,
+                    activeColor = Color(0xFF6495ED),
+                    isActive = !stats.isDay,
+                    contentColor = contentColor,
+                    isDetail = showNightDetails,
+                    realDurLabel = s.realDuration
+                ) { showNightDetails = !showNightDetails }
+            }
+
+            IconButton(onClick = onSettingsClick) {
+                Icon(Icons.Default.Settings, null, tint = contentColor.copy(alpha = 0.6f))
+            }
+        }
     }
 }
 
 @Composable
-fun SolarClockFace(stats: SolarStats, accentColor: Color) {
-    Canvas(modifier = Modifier.size(280.dp)) {
+fun SpeedModule(
+    label: String, speed: Double, activeColor: Color, isActive: Boolean,
+    contentColor: Color, isDetail: Boolean, realDurLabel: String, onClick: () -> Unit
+) {
+    val surfaceColor = if (contentColor == Color.Black) Color.Black.copy(alpha = 0.05f)
+    else Color.White.copy(alpha = 0.1f)
+
+    val borderColor = if (isActive) activeColor.copy(alpha = 0.5f)
+    else contentColor.copy(alpha = 0.15f)
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .width(160.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(surfaceColor)
+            .border(width = 1.dp, color = borderColor, shape = RoundedCornerShape(16.dp))
+            .clickable { onClick() }
+            .padding(12.dp)
+    ) {
+        val labelColor = if (isActive) activeColor else contentColor.copy(alpha = 0.8f)
+        val valueColor = if (isActive) activeColor else contentColor.copy(alpha = 0.6f)
+
+        Text(label, color = labelColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+
+        val timeText = if (isDetail) {
+            val totalSec = (3600.0 / speed).toInt()
+            "${totalSec / 60}m ${totalSec % 60}s"
+        } else String.format(Locale.US, "%.3f", speed)
+
+        Text(text = timeText, color = valueColor, fontSize = if (isDetail) 18.sp else 28.sp, fontWeight = FontWeight.Bold)
+        Text(text = if (isDetail) realDurLabel else "rel/sec", color = contentColor.copy(alpha = 0.5f), fontSize = 9.sp)
+    }
+}
+
+@Composable
+fun SolarClockFace(stats: SolarStats, contentColor: Color) {
+    Canvas(Modifier.size(280.dp)) {
         val center = Offset(size.width / 2, size.height / 2)
         val radius = size.width / 2
-
         for (i in 0 until 60) {
-            val isHour = i % 5 == 0
             val angle = i * 6f
-            val lineLength = if (isHour) 25f else 10f
-            val stroke = if (isHour) 3f else 1f
-            val color = if (isHour) Color.White.copy(alpha = 0.6f) else Color.Gray.copy(alpha = 0.3f)
-
+            val isH = i % 5 == 0
+            val lineLen = if(isH) 20f else 8f
             val start = Offset(
-                center.x + (radius - lineLength) * cos(Math.toRadians(angle.toDouble())).toFloat(),
-                center.y + (radius - lineLength) * sin(Math.toRadians(angle.toDouble())).toFloat()
+                center.x + (radius - lineLen) * cos(Math.toRadians(angle.toDouble())).toFloat(),
+                center.y + (radius - lineLen) * sin(Math.toRadians(angle.toDouble())).toFloat()
             )
             val end = Offset(
                 center.x + radius * cos(Math.toRadians(angle.toDouble())).toFloat(),
                 center.y + radius * sin(Math.toRadians(angle.toDouble())).toFloat()
             )
-            drawLine(color, start, end, strokeWidth = stroke)
+            drawLine(contentColor.copy(alpha = if (isH) 0.6f else 0.2f), start, end, strokeWidth = if (isH) 4f else 2f)
         }
-
-        rotate(stats.hourAngle - 90f, center) {
-            drawLine(Color.White, center, center.copy(x = center.x + radius * 0.5f), strokeWidth = 10f, cap = StrokeCap.Round)
-        }
-        rotate(stats.minuteAngle - 90f, center) {
-            drawLine(Color.White.copy(alpha = 0.8f), center, center.copy(x = center.x + radius * 0.75f), strokeWidth = 6f, cap = StrokeCap.Round)
-        }
-        rotate(stats.secondAngle - 90f, center) {
-            drawLine(accentColor, center, center.copy(x = center.x + radius * 0.9f), strokeWidth = 3f, cap = StrokeCap.Round)
-        }
+        rotate(stats.hourAngle - 90f, center) { drawLine(contentColor, center, center.copy(x = center.x + radius * 0.5f), 8f, StrokeCap.Round) }
+        rotate(stats.minuteAngle - 90f, center) { drawLine(contentColor.copy(alpha = 0.7f), center, center.copy(x = center.x + radius * 0.7f), 5f, StrokeCap.Round) }
+        rotate(stats.secondAngle - 90f, center) { drawLine(if(stats.isDay) Color(0xFFFF8C00) else Color(0xFF6495ED), center, center.copy(x = center.x + radius * 0.85f), 3f, StrokeCap.Round) }
     }
 }
 
-@Composable
-fun SpeedModule(label: String, speed: Double, color: Color, isActive: Boolean) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, color = if (isActive) color else Color.Gray, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        Text(
-            text = String.format(Locale.US, "%.3f", speed),
-            color = if (isActive) color else Color.DarkGray,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Light
-        )
-        Text("rel/sec", color = Color.DarkGray, fontSize = 9.sp)
-    }
-}
-
-data class SolarStats(
-    val hourAngle: Float,
-    val minuteAngle: Float,
-    val secondAngle: Float,
-    val daySpeed: Double,
-    val nightSpeed: Double,
-    val isDay: Boolean
-)
-
-data class SolarTimes(val sunrise: LocalDateTime, val sunset: LocalDateTime)
+// --- ЯДРО РОЗРАХУНКІВ ---
 
 fun calculateSolarTimes(lat: Double, lon: Double, date: LocalDate): SolarTimes {
     val dayOfYear = date.dayOfYear
+    val bVal = Math.toRadians(360.0 / 365.0 * (dayOfYear - 81))
+    val eot = 9.87 * sin(2 * bVal) - 7.53 * cos(bVal) - 1.5 * sin(bVal)
+
+    val zoneOffset = OffsetDateTime.now().offset.totalSeconds / 3600.0
+    val lonCorr = (lon - (zoneOffset * 15.0)) * 4
+
+    val noonMin = (12 * 60) - eot - lonCorr
+    val transit = LocalDateTime.of(date, LocalTime.MIDNIGHT).plusMinutes(noonMin.toLong())
+
     val declination = 23.45 * sin(Math.toRadians(360.0 / 365.0 * (dayOfYear - 81)))
-    val hAngle = acos(-tan(Math.toRadians(lat)) * tan(Math.toRadians(declination)))
-    val dayLengthHours = 2 * Math.toDegrees(hAngle) / 15.0
+    val cosH = -tan(Math.toRadians(lat)) * tan(Math.toRadians(declination))
+    val hDegrees = when {
+        cosH >= 1.0 -> 0.0
+        cosH <= -1.0 -> 180.0
+        else -> Math.toDegrees(acos(cosH))
+    }
 
-    val transit = LocalDateTime.of(date, LocalTime.of(12, 0))
-    val halfDayMinutes = (dayLengthHours * 60 / 2).toLong()
-
-    return SolarTimes(
-        sunrise = transit.minusMinutes(halfDayMinutes),
-        sunset = transit.plusMinutes(halfDayMinutes)
-    )
+    return SolarTimes(transit.minusMinutes((hDegrees * 4).toLong()), transit.plusMinutes((hDegrees * 4).toLong()), transit)
 }
 
 fun calculateSolarTimeStats(now: LocalDateTime, solar: SolarTimes): SolarStats {
-    val dayDurationSec = max(1.0, Duration.between(solar.sunrise, solar.sunset).seconds.toDouble())
-    val nightDurationSec = max(1.0, 86400.0 - dayDurationSec)
+    val isDay = now.isAfter(solar.sunrise) && now.isBefore(solar.sunset)
+    val dayDur = max(1.0, Duration.between(solar.sunrise, solar.sunset).seconds.toDouble())
+    val nightDur = 86400.0 - dayDur
 
-    val daySpeed = 43200.0 / dayDurationSec
-    val nightSpeed = 43200.0 / nightDurationSec
+    val dSpd = 43200.0 / dayDur
+    val nSpd = 43200.0 / nightDur
 
-    val isCurrentDay = isDay()
-
-    val totalSecondsInSolarCycle = if (isCurrentDay) {
-        val elapsedDaySec = Duration.between(solar.sunrise, now).toMillis() / 1000.0
-        (elapsedDaySec * daySpeed) + (6.0 * 3600.0)
+    val solarSec: Double = if (isDay) {
+        21600.0 + (Duration.between(solar.sunrise, now).toMillis() / 1000.0 * dSpd)
     } else {
-        val timeSinceSunset = if (now.isAfter(solar.sunset)) {
-            Duration.between(solar.sunset, now).toMillis() / 1000.0
-        } else {
-            Duration.between(solar.sunset.minusDays(1), now).toMillis() / 1000.0
-        }
-        (timeSinceSunset * nightSpeed) + (18.0 * 3600.0)
+        val sinceSunset = if (now.isAfter(solar.sunset)) Duration.between(solar.sunset, now)
+        else Duration.between(solar.sunset.minusDays(1), now)
+        64800.0 + (sinceSunset.toMillis() / 1000.0 * nSpd)
     }
 
+    val finalSec = solarSec % 86400.0
     return SolarStats(
-        hourAngle = (totalSecondsInSolarCycle / 3600.0).toFloat() * 30f,
-        minuteAngle = ((totalSecondsInSolarCycle % 3600.0) / 60.0).toFloat() * 6f,
-        secondAngle = (totalSecondsInSolarCycle % 60.0).toFloat() * 6f,
-        daySpeed = daySpeed,
-        nightSpeed = nightSpeed,
-        isDay = isCurrentDay
+        (finalSec / 3600.0 * 30.0).toFloat(),
+        ((finalSec % 3600.0) / 60.0 * 6.0).toFloat(),
+        (finalSec % 60.0 * 6.0).toFloat(),
+        dSpd, nSpd, isDay
     )
 }
