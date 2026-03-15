@@ -39,7 +39,6 @@ import kotlin.math.*
 
 // --- МОДЕЛІ ДАНИХ ---
 
-enum class AppTheme { SOLAR, LIGHT, BLACK }
 enum class Language { EN, UK }
 
 data class AppStrings(
@@ -82,13 +81,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             var currentLang by remember { mutableStateOf(Language.UK) }
-            var currentTheme by remember { mutableStateOf(AppTheme.SOLAR) }
             val strings = if (currentLang == Language.EN) stringsEn else stringsUk
 
             MaterialTheme {
-                HourLengthApp(strings, currentTheme,
-                    onLangChange = { currentLang = if (currentLang == Language.EN) Language.UK else Language.EN },
-                    onThemeChange = { currentTheme = it }
+                HourLengthApp(strings,
+                    onLangChange = { currentLang = if (currentLang == Language.EN) Language.UK else Language.EN }
                 )
             }
         }
@@ -96,7 +93,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun HourLengthApp(s: AppStrings, theme: AppTheme, onLangChange: () -> Unit, onThemeChange: (AppTheme) -> Unit) {
+fun HourLengthApp(s: AppStrings, onLangChange: () -> Unit) {
     var lat by remember { mutableStateOf(50.45) }
     var lon by remember { mutableStateOf(30.52) }
     var showSettings by remember { mutableStateOf(false) }
@@ -114,7 +111,7 @@ fun HourLengthApp(s: AppStrings, theme: AppTheme, onLangChange: () -> Unit, onTh
         }
     }
 
-    HourLengthScreen(lat, lon, s, theme, onSettingsClick = { showSettings = true })
+    HourLengthScreen(lat, lon, s, onSettingsClick = { showSettings = true })
 
     if (showSettings) {
         AlertDialog(
@@ -124,13 +121,7 @@ fun HourLengthApp(s: AppStrings, theme: AppTheme, onLangChange: () -> Unit, onTh
             text = {
                 Column {
                     TextButton(onClick = onLangChange) { Text("🌐 Language / Мова", color = Color.Cyan) }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        AppTheme.entries.forEach { t ->
-                            TextButton(onClick = { onThemeChange(t) }) {
-                                Text(t.name, color = if(theme == t) Color.Yellow else Color.Gray)
-                            }
-                        }
-                    }
+
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -161,7 +152,7 @@ fun HourLengthApp(s: AppStrings, theme: AppTheme, onLangChange: () -> Unit, onTh
 }
 
 @Composable
-fun HourLengthScreen(lat: Double, lon: Double, s: AppStrings, theme: AppTheme, onSettingsClick: () -> Unit) {
+fun HourLengthScreen(lat: Double, lon: Double, s: AppStrings, onSettingsClick: () -> Unit) {
     var currentTime by remember { mutableStateOf(LocalDateTime.now()) }
     var showDayDetails by remember { mutableStateOf(false) }
     var showNightDetails by remember { mutableStateOf(false) }
@@ -176,14 +167,13 @@ fun HourLengthScreen(lat: Double, lon: Double, s: AppStrings, theme: AppTheme, o
     val solar = calculateSolarTimes(lat, lon, currentTime.toLocalDate())
     val stats = calculateSolarTimeStats(currentTime, solar)
 
-    val isLightBackground = theme == AppTheme.LIGHT || (theme == AppTheme.SOLAR && stats.isDay)
-    val contentColor = if (isLightBackground) Color.Black else Color.White
+    // Тільки Сонячний інтерфейс: вдень світлий, вночі темний
+    val contentColor = if (stats.isDay) Color.Black else Color.White
 
-    val backgroundBrush = when (theme) {
-        AppTheme.BLACK -> Brush.verticalGradient(listOf(Color.Black, Color.Black))
-        AppTheme.LIGHT -> Brush.verticalGradient(listOf(Color(0xFFF5F5F5), Color(0xFFE0E0E0)))
-        AppTheme.SOLAR -> if (stats.isDay) Brush.verticalGradient(listOf(Color(0xFF4FAAFF), Color(0xFFCAE9FF)))
-        else Brush.verticalGradient(listOf(Color(0xFF000428), Color(0xFF004E92)))
+    val backgroundBrush = if (stats.isDay) {
+        Brush.verticalGradient(listOf(Color(0xFF4FAAFF), Color(0xFFCAE9FF)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFF000428), Color(0xFF004E92)))
     }
 
     Box(Modifier.fillMaxSize().background(backgroundBrush)) {
@@ -196,7 +186,6 @@ fun HourLengthScreen(lat: Double, lon: Double, s: AppStrings, theme: AppTheme, o
                 modifier = Modifier.padding(top = 40.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Виправлено: назва тепер контрастна
                 Text(s.appTitle, color = contentColor, letterSpacing = 6.sp, fontSize = 14.sp)
                 Text("CLOCK", color = contentColor, letterSpacing = 12.sp, fontSize = 28.sp, fontWeight = FontWeight.Black)
             }
@@ -207,7 +196,7 @@ fun HourLengthScreen(lat: Double, lon: Double, s: AppStrings, theme: AppTheme, o
                 SpeedModule(
                     label = if (showDayDetails) "" else s.dayIndex,
                     speed = stats.daySpeed,
-                    activeColor = Color(0xFFFF8C00),
+                    activeColor = if (stats.isDay) Color(0xFFE67E22) else Color(0xFFFF8C00),
                     isActive = stats.isDay,
                     contentColor = contentColor,
                     isDetail = showDayDetails,
@@ -253,7 +242,7 @@ fun SpeedModule(
             .clickable { onClick() }
             .padding(12.dp)
     ) {
-        val labelColor = if (isActive) activeColor else contentColor.copy(alpha = 0.8f)
+        val labelColor = if (isActive) activeColor else contentColor.copy(alpha = 0.7f)
         val valueColor = if (isActive) activeColor else contentColor.copy(alpha = 0.6f)
 
         Text(label, color = labelColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -289,7 +278,7 @@ fun SolarClockFace(stats: SolarStats, contentColor: Color) {
         }
         rotate(stats.hourAngle - 90f, center) { drawLine(contentColor, center, center.copy(x = center.x + radius * 0.5f), 8f, StrokeCap.Round) }
         rotate(stats.minuteAngle - 90f, center) { drawLine(contentColor.copy(alpha = 0.7f), center, center.copy(x = center.x + radius * 0.7f), 5f, StrokeCap.Round) }
-        rotate(stats.secondAngle - 90f, center) { drawLine(if(stats.isDay) Color(0xFFFF8C00) else Color(0xFF6495ED), center, center.copy(x = center.x + radius * 0.85f), 3f, StrokeCap.Round) }
+        rotate(stats.secondAngle - 90f, center) { drawLine(if(stats.isDay) Color(0xFFE67E22) else Color(0xFF6495ED), center, center.copy(x = center.x + radius * 0.85f), 3f, StrokeCap.Round) }
     }
 }
 
